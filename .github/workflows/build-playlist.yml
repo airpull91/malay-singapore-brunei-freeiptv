@@ -1,4 +1,4 @@
-name: Build Regional Family IPTV
+name: Build Regional Family IPTV v3
 
 on:
   workflow_dispatch:
@@ -16,64 +16,120 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build curated playlist
+      - name: Build curated M3U and EPG
         run: |
           python3 - <<'PY'
           import urllib.request
+          import xml.etree.ElementTree as ET
           import re
 
-          SOURCES = [
-              ("Malaysia", "https://iptv-org.github.io/iptv/countries/my.m3u", 8),
-              ("Singapore", "https://iptv-org.github.io/iptv/countries/sg.m3u", 5),
-              ("Brunei", "https://iptv-org.github.io/iptv/countries/bn.m3u", 2),
-              ("Kids", "https://iptv-org.github.io/iptv/categories/kids.m3u", 7),
-              ("Animation", "https://iptv-org.github.io/iptv/categories/animation.m3u", 4),
-              ("Family", "https://iptv-org.github.io/iptv/categories/family.m3u", 5),
-              ("Education", "https://iptv-org.github.io/iptv/categories/education.m3u", 4),
-              ("Nature & Wildlife", "https://iptv-org.github.io/iptv/categories/documentary.m3u", 5),
+          BASE = "https://raw.githubusercontent.com/airpull91/malay-singapore-brunei-freeiptv/main"
+
+          PLAYLIST_URL = "https://iptv-org.github.io/iptv/index.m3u"
+
+          EPG_URLS = [
+              "https://iptv-epg.org/files/epg-my.xml",
+              "https://iptv-epg.org/files/epg-sg.xml"
           ]
 
-          NATURE_WORDS = (
-              "nature", "wildlife", "animal", "earth",
-              "wild", "ocean", "planet", "safari",
-              "zoo", "forest", "science", "discovery"
-          )
+          # Explicit channel allowlist.
+          # Other channels are excluded until individually reviewed.
 
-          BLOCK_WORDS = (
-              "adult", "xxx", "porn", "erotic",
-              "gambling", "casino", "betting"
-          )
+          ALLOWED = {
+              "BeritaRTM.my@SD": "Malaysia",
+              "Okey.my@SD": "Malaysia",
+              "TV1.my@SD": "Malaysia",
+              "TV2.my@SD": "Malaysia",
 
-          seen = set()
-          output = ["#EXTM3U"]
-          total = 0
+              "Channel5.sg@SD": "Singapore",
+              "Channel8.sg@SD": "Singapore",
+              "ChannelU.sg@SD": "Singapore",
+              "CNA.sg@SD": "Singapore",
+
+              "RTBGo.bn@SD": "Brunei",
+              "RTBSukmaindera.bn@SD": "Brunei",
+
+              "3ABNKids.us@SD": "Kids",
+              "4FunKids.pl@SD": "Kids",
+              "13Kids.cl@SD": "Kids",
+
+              "AdventureEarth.de@SD": "Nature & Wildlife",
+          }
 
           def fetch(url):
-              request = urllib.request.Request(
-                  url, headers={"User-Agent": "Mozilla/5.0"}
+              req = urllib.request.Request(
+                  url,
+                  headers={"User-Agent": "Mozilla/5.0"}
               )
-              with urllib.request.urlopen(request, timeout=40) as response:
-                  return response.read().decode("utf-8-sig", errors="replace")
+              with urllib.request.urlopen(req, timeout=60) as response:
+                  return response.read()
 
-          def parse_playlist(text):
+          def parse_m3u(data):
               entries = []
               info = None
 
-              for line in text.splitlines():
+              for line in data.decode(
+                  "utf-8-sig", errors="replace"
+              ).splitlines():
+
                   line = line.strip()
 
                   if line.startswith("#EXTINF:"):
                       info = line
+
                   elif line and not line.startswith("#") and info:
                       entries.append((info, line))
                       info = None
 
               return entries
 
-          def set_group(info, group):
-              parts = info.split(",", 1)
-              metadata = parts[0]
-              title = parts[1] if len(parts) > 1 else "Unknown"
+          # Download source playlist
+          entries = parse_m3u(fetch(PLAYLIST_URL))
+
+          output = [
+              '#EXTM3U url-tvg="' + BASE + '/guide.xml"'
+          ]
+
+          seen = set()
+          counts = {}
+
+          for info, url in entries:
+              match = re.search(r'tvg-id="([^"]+)"', info)
+
+              if not match:
+                  continue
+
+              channel_id = match.group(1)
+
+              if channel_id not in ALLOWED:
+                  continue
+
+              group = ALLOWED[channel_id]
+
+              if url in seen:
+                  continue
+
+              if not url.startswith("https://"):
+                  continue
+
+              if re.search(
+                  r'geo-blocked|not 24/7',
+                  info,
+                  re.IGNORECASE
+              ):
+                  continue
+
+              # Exclude adult and unsuitable channel names
+              title = info.split(",", 1)[-1]
+
+              if re.search(
+                  r'adult|xxx|porn|erotic|casino|gambling',
+                  title,
+                  re.IGNORECASE
+              ):
+                  continue
+
+              metadata = info.split(",", 1)[0]
 
               metadata = re.sub(
                   r'\s+group-title="[^"]*"',
@@ -81,58 +137,83 @@ jobs:
                   metadata
               )
 
-              metadata += ' group-title="' + group + '"'
-              return metadata + "," + title
+              info = metadata + ' group-title="' + group + '",' + title
 
-          for category, url, limit in SOURCES:
-              try:
-                  entries = parse_playlist(fetch(url))
-                  selected = 0
+              output.append(info)
+              output.append(url)
 
-                  for info, stream in entries:
-                      title = info.split(",", 1)[-1].strip()
-                      searchable = (title + " " + info).lower()
+              seen.add(url)
+              counts[group] = counts.get(group, 0) + 1
 
-                      if any(word in searchable for word in BLOCK_WORDS):
-                          continue
-
-                      if category == "Nature & Wildlife":
-                          if not any(word in searchable for word in NATURE_WORDS):
-                              continue
-
-                      if stream in seen:
-                          continue
-
-                      seen.add(stream)
-                      output.append(set_group(info, category))
-                      output.append(stream)
-
-                      selected += 1
-                      total += 1
-
-                      if selected >= limit:
-                          break
-
-                  print(category + ": " + str(selected) + " channels")
-
-              except Exception as error:
-                  print(category + " unavailable: " + str(error))
+          if not seen:
+              raise Exception("No approved channels found. Check source playlist.")
 
           with open(
               "regional-family-iptv.m3u",
               "w",
               encoding="utf-8"
-          ) as file:
-              file.write("\n".join(output) + "\n")
+          ) as f:
+              f.write("\n".join(output) + "\n")
 
-          print("TOTAL CHANNELS:", total)
+          print("CHANNEL SUMMARY")
+          for group, count in counts.items():
+              print(group, count)
+
+          print("TOTAL CHANNELS:", len(seen))
+
+          # Download and merge Malaysia + Singapore EPG
+          root = ET.Element("tv", attrib={"source-info-name": "Regional Family EPG"})
+
+          channel_ids = set()
+          programme_keys = set()
+
+          for epg_url in EPG_URLS:
+              try:
+                  data = fetch(epg_url)
+                  epg_root = ET.fromstring(data)
+
+                  for channel in epg_root.findall("channel"):
+                      cid = channel.get("id")
+
+                      if cid and cid not in channel_ids:
+                          root.append(channel)
+                          channel_ids.add(cid)
+
+                  for programme in epg_root.findall("programme"):
+                      key = (
+                          programme.get("channel"),
+                          programme.get("start"),
+                          programme.get("stop")
+                      )
+
+                      if key not in programme_keys:
+                          root.append(programme)
+                          programme_keys.add(key)
+
+                  print("EPG loaded:", epg_url)
+
+              except Exception as error:
+                  print("EPG unavailable:", epg_url, error)
+
+          ET.indent(root, space="  ")
+
+          ET.ElementTree(root).write(
+              "guide.xml",
+              encoding="utf-8",
+              xml_declaration=True
+          )
+
+          matching = set(ALLOWED) & channel_ids
+
+          print("EPG channel matches:", len(matching))
+          print("EPG programmes:", len(programme_keys))
 
           PY
 
-      - name: Save playlist
+      - name: Commit playlist and EPG
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add regional-family-iptv.m3u
-          git diff --cached --quiet || git commit -m "Update family IPTV playlist"
+          git add regional-family-iptv.m3u guide.xml
+          git diff --cached --quiet || git commit -m "Build Regional Family IPTV v3"
           git push
