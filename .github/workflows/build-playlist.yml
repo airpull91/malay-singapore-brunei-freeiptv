@@ -15,6 +15,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Sync latest repository
+        run: |
+          git pull --rebase origin main
 
       - name: Build curated M3U and EPG
         run: |
@@ -32,9 +38,7 @@ jobs:
               "https://iptv-epg.org/files/epg-sg.xml"
           ]
 
-          # Explicit channel allowlist.
-          # Other channels are excluded until individually reviewed.
-
+          # Approved channel IDs only
           ALLOWED = {
               "BeritaRTM.my@SD": "Malaysia",
               "Okey.my@SD": "Malaysia",
@@ -112,15 +116,7 @@ jobs:
               if not url.startswith("https://"):
                   continue
 
-              if re.search(
-                  r'geo-blocked|not 24/7',
-                  info,
-                  re.IGNORECASE
-              ):
-                  continue
-
-              # Exclude adult and unsuitable channel names
-              title = info.split(",", 1)[-1]
+              title = info.split(",", 1)[-1].strip()
 
               if re.search(
                   r'adult|xxx|porn|erotic|casino|gambling',
@@ -137,7 +133,11 @@ jobs:
                   metadata
               )
 
-              info = metadata + ' group-title="' + group + '",' + title
+              info = (
+                  metadata
+                  + ' group-title="' + group + '",'
+                  + title
+              )
 
               output.append(info)
               output.append(url)
@@ -146,7 +146,9 @@ jobs:
               counts[group] = counts.get(group, 0) + 1
 
           if not seen:
-              raise Exception("No approved channels found. Check source playlist.")
+              raise Exception(
+                  "No approved channels found. Check source playlist."
+              )
 
           with open(
               "regional-family-iptv.m3u",
@@ -156,13 +158,17 @@ jobs:
               f.write("\n".join(output) + "\n")
 
           print("CHANNEL SUMMARY")
+
           for group, count in counts.items():
               print(group, count)
 
           print("TOTAL CHANNELS:", len(seen))
 
-          # Download and merge Malaysia + Singapore EPG
-          root = ET.Element("tv", attrib={"source-info-name": "Regional Family EPG"})
+          # Build combined XMLTV EPG
+          root = ET.Element(
+              "tv",
+              attrib={"source-info-name": "Regional Family EPG"}
+          )
 
           channel_ids = set()
           programme_keys = set()
@@ -219,5 +225,4 @@ jobs:
 
           git diff --cached --quiet || git commit -m "Build Regional Family IPTV v3"
 
-          git pull --rebase origin main
           git push origin main
